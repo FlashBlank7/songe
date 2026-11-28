@@ -95,10 +95,13 @@ def parser():
         help="Show the resolved training settings for a model (default: primary model)",
     )
     models = commands.add_parser(
-        "models", help="List models · auto-dream on|off"
+        "models", help="List models · auto-dream on|off · download original weights"
     )
     models.add_argument("model", nargs="?")
-    models.add_argument("level", nargs="?", choices=("on", "off"))
+    models.add_argument("level", nargs="?", choices=("on", "off", "download"))
+    models.add_argument(
+        "--yes", action="store_true", help="Download without asking (download only)"
+    )
     for name, text in (
         ("open", "Dashboard in your browser"),
         ("pause", "Pause learning"),
@@ -1076,14 +1079,37 @@ def main(argv=None):
                 "Previous version restored" + (f" · {args.model}" if args.model else "")
             )
         elif command == "models":
-            if args.model and args.level:
+            if args.model and args.level == "download":
+                # A GGUF's original weights, offered on the panel: what is
+                # about to happen, then a yes (default No), never a surprise.
+                from .wording import original_download_no_room, original_download_notice
+
+                plan = local.control("download_plan", model=args.model)
+                if not plan.get("room"):
+                    raise ValueError(original_download_no_room(plan))
+                console().print(original_download_notice(plan))
+                if not args.yes and not sys.stdin.isatty():
+                    raise ValueError(
+                        f"No terminal to ask in · nothing downloaded · pass --yes"
+                        f" to download {plan['repo']}"
+                    )
+                if not confirm("Continue?", args.yes):
+                    result("Nothing downloaded")
+                    return 0
+                local.control("download_original", model=args.model)
+                result(
+                    f"{args.model} · the next Deep Dream downloads {plan['repo']}"
+                    f" from Hugging Face · {NAME} status shows its progress"
+                )
+                console().print()
+            elif args.model and args.level:
                 # What it learns from is Songe's decision; this only says
                 # whether Dreams start on their own.
                 local.control("auto_dream", model=args.model, on=args.level == "on")
                 result(f"{args.model} · auto-dream {args.level}")
                 console().print()
             elif args.model or args.level:
-                raise UsageError(f"{NAME} models <model> on|off")
+                raise UsageError(f"{NAME} models <model> on|off|download")
             data = local.snapshot()
             print_models(data.get("models", []), data=data)
         elif command == "sleep":
