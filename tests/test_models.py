@@ -330,6 +330,37 @@ async def test_dream_reads_replies_now_however_few(learners, monkeypatch):
     assert ("review", "1 replies") in [(e["stage"], e["text"]) for e in store.events()]
 
 
+async def test_a_dream_warns_about_missing_linear_attention_kernels(learners, monkeypatch, tmp_path):
+    from songe.backends import quantized
+
+    config, store = learners
+    scheduler = ModelScheduler(config, store, SimpleNamespace(), platform=SimpleNamespace())
+    registry.support(store, "first", "trainable")
+    (tmp_path / "config.json").write_text(
+        json.dumps({"text_config": {"layer_types": ["linear_attention", "full_attention"]}}),
+        encoding="utf-8",
+    )
+    policy = scheduler.config_for("first")
+    policy.model = str(tmp_path)
+    scheduler.config_for = lambda model: policy
+    monkeypatch.setattr(quantized.sys, "platform", "linux")
+    monkeypatch.setattr(quantized.importlib.util, "find_spec", lambda name: None)
+
+    async def ready(model):
+        return None
+
+    async def no_unread(model):
+        return 0, 0
+
+    scheduler.training_wait = ready
+    scheduler.read_now = no_unread
+    reply = await scheduler.dream("first")
+    assert reply["started"] is True
+    assert "flash-linear-attention" in reply["message"]
+    assert "causal-conv1d" in reply["message"]
+    assert store.get("requested_sleep") is True
+
+
 async def test_a_model_the_server_refuses_is_not_reloaded_on_every_retry(
     learners, monkeypatch
 ):
