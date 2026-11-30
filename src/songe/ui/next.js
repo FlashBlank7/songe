@@ -68,7 +68,9 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;
+  if (openSources) { openSources = null; render(); return; }
   if (dreamMenu) { dreamMenu = null; render(); }
+  else if (deepPanel && !editing) closeDeep();
 });
 let noticeTimer = null;
 function say(text, failure = false, action = null) {
@@ -86,8 +88,17 @@ function noticeView() {
       onclick: () => { notice = null; clearTimeout(noticeTimer); render(); }}, '×'));
 }
 const failed = r => fill(W.request_failed, {status: r.status});
-async function control(action, payload) {
-  if (busy) return;
+// One control at a time, in order: a press made while another is still on
+// its way waits for it instead of being dropped (a Start Deep Dream, or the
+// countdown's own start, must never vanish; quick checkbox toggles keep
+// their order).
+let queue = Promise.resolve();
+function control(action, payload) {
+  const run = queue.then(() => send(action, payload));
+  queue = run.catch(() => {});
+  return run;
+}
+async function send(action, payload) {
   busy = true;
   try {
     const r = await fetch('/api/control', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({action, ...payload})});
@@ -293,14 +304,176 @@ function deepReport(c, current, done) {
 // card in place with everything in the prompt now (no side panel).
 const expanded = new Set();   // 'quick:<dream id>' and 'now:<model id>' shown open
 function toggle(key) { expanded.has(key) ? expanded.delete(key) : expanded.add(key); render(); }
-// The preferences in the prompt; each can be removed (it does not come back).
+// The preferences in the prompt; each can be reworded, turned off (back on
+// later from the Deep Dream list) or removed (it does not come back).
 function preferenceList(lessons, model) {
   return lessons.length
-    ? el('ul', {class: 'lesson-list'}, lessons.map(l => el('li', {}, el('span', {class: 'text'}, l.text),
+    ? el('ul', {class: 'lesson-list'}, lessons.map(l => editing === l.id && model ? lessonEditor(model, l)
+      : el('li', {}, el('span', {class: 'text'}, l.text, l.edited ? el('span', {class: 'muted'}, ` · ${W.lesson_yours}`) : null),
       l.count > 1 ? el('span', {class: 'muted count'}, `×${l.count}`) : null,
-      model ? el('button', {type: 'button', class: 'text-action remove-lesson', title: W.remove_lesson_title,
-        onclick: () => { if (window.confirm(W.remove_lesson_confirm)) control('remove_lesson', {model, id: l.id}); }}, W.remove_lesson) : null)))
+      model ? [
+        el('button', {type: 'button', class: 'outline-small', onclick: () => startEditing(l)}, W.lesson_edit),
+        el('button', {type: 'button', class: 'outline-small', title: W.lesson_off_title,
+          onclick: () => control('lesson_off', {model, id: l.id, off: true})}, W.lesson_off),
+        el('button', {type: 'button', class: 'outline-small neutral remove-lesson', title: W.remove_lesson_title,
+          onclick: () => { if (window.confirm(W.remove_lesson_confirm)) control('remove_lesson', {model, id: l.id}); }}, W.remove_lesson)] : null)))
     : el('p', {class: 'empty'}, W.preferences_empty);
+}
+
+// ---- Lessons: the user's wording, on and off ----
+let editing = null;           // id of the lesson being reworded
+let draft = '';               // its text as typed (kept across polls)
+let focusEditor = false;      // focus the box once, when it opens
+const LESSON_CHARS = 300;     // what a lesson in the prompt holds (lessons.TEXT)
+function startEditing(l) { stopCountdown(); editing = l.id; draft = l.text.slice(0, LESSON_CHARS); focusEditor = true; render(); }
+function lessonEditor(model, l) {
+  const box = el('textarea', {class: 'lesson-edit', rows: '3', maxlength: String(LESSON_CHARS), 'aria-label': W.lesson_edit_label});
+  box.value = draft;
+  box.addEventListener('input', () => { draft = box.value; });
+  // Only when it opens: a poll redraws the page, and focusing on every
+  // redraw pulled the caret back from wherever the viewer had moved on.
+  if (focusEditor) { focusEditor = false; setTimeout(() => box.focus(), 0); }
+  const save = () => { const text = draft.trim(); editing = null; if (text && text !== l.text) control('edit_lesson', {model, id: l.id, text}); else render(); };
+  return el('li', {class: 'lesson-editing'}, box, el('span', {class: 'edit-actions'},
+    el('button', {type: 'button', class: 'small-primary', onclick: save}, W.lesson_save),
+    el('button', {type: 'button', class: 'text-action', onclick: () => { editing = null; render(); }}, W.lesson_cancel)),
+    el('p', {class: 'muted'}, fill(W.lesson_edit_about, {chars: LESSON_CHARS})));
+}
+const evidence = l => fill(W.lesson_evidence, {corrections: plural(l.corrections, 'corrections'), conversations: plural(l.conversations, 'conversations')});
+// "2 days ago": when a correction was made.
+function ago(sec) {
+  if (sec == null) return '';
+  const s = Math.max(0, Date.now() / 1000 - sec), A = W.ago;
+  if (s < 3600) return s < 120 ? A.now : fill(A.minutes, {n: Math.round(s / 60)});
+  if (s < 86400) return fill(s < 7200 ? A.hour : A.hours, {n: Math.round(s / 3600)});
+  const d = Math.round(s / 86400);
+  return fill(d === 1 ? A.day : A.days, {n: d});
+}
+// Where a lesson comes from: the evidence line opens a small popover on
+// hover, keyboard focus or a tap. One row per correction, newest first: the
+// conversation (its first request), when, and the user's own words (or what
+// the work showed: a failing test, a tool error). Never a whole conversation.
+let openSources = null;       // lesson id whose sources a tap opened
+const SOURCE_ROWS = 4;
+document.addEventListener('click', e => {
+  if (openSources && !e.target.closest('.sources-wrap')) { openSources = null; render(); }
+});
+function placePopover(trigger, pop) {
+  // Fixed, so a scrolling list does not clip it: under the line, or above
+  // it when there is no room below; never past the viewport's sides.
+  const r = trigger.getBoundingClientRect();
+  pop.style.visibility = 'hidden'; pop.style.display = 'block';
+  const h = pop.offsetHeight, w = pop.offsetWidth;
+  const top = r.bottom + 6 + h > window.innerHeight ? Math.max(8, r.top - 6 - h) : r.bottom + 6;
+  pop.style.top = `${top}px`;
+  pop.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - w - 8))}px`;
+  pop.style.visibility = '';
+}
+function sourcesView(l, text) {
+  const list = l.sources || [];
+  if (!list.length) return el('span', {class: 'muted evidence'}, text);
+  const pid = `sources-${l.id}`;
+  const rows = list.slice(0, SOURCE_ROWS).map(src => el('li', {},
+    el('span', {class: 'source-conv'}, src.conversation || W.source_unnamed, el('span', {class: 'muted'}, ` · ${ago(src.at)}`)),
+    el('span', {class: 'muted source-said'}, src.kind === 'said' && src.said ? `“${src.said}”` : W.source_kinds[src.kind] || W.source_kinds.tool)));
+  const more = l.corrections - Math.min(list.length, SOURCE_ROWS);
+  const pop = el('span', {class: 'sources-pop', role: 'tooltip', id: pid},
+    el('ul', {}, rows), more > 0 ? el('span', {class: 'muted source-more'}, fill(W.sources_more, {n: more})) : null);
+  const trigger = el('span', {class: 'muted evidence evidence-trigger', tabindex: '0', role: 'button',
+    'aria-describedby': pid, 'aria-expanded': String(openSources === l.id)}, text);
+  const show = () => placePopover(trigger, pop);
+  const hide = () => { if (openSources !== l.id) pop.style.display = ''; };
+  trigger.addEventListener('mouseenter', show);
+  trigger.addEventListener('focus', show);
+  trigger.addEventListener('mouseleave', hide);
+  trigger.addEventListener('blur', hide);
+  trigger.addEventListener('click', e => { e.stopPropagation(); openSources = openSources === l.id ? null : l.id; render(); });
+  trigger.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); trigger.click(); } });
+  if (openSources === l.id) setTimeout(show, 0);
+  return el('span', {class: `sources-wrap${openSources === l.id ? ' open' : ''}`}, trigger, pop);
+}
+// A Deep Dream lesson: its label and evidence; with `pick`, a checkbox (off
+// stays off for later Dreams) and its wording to edit.
+function deepLessonItem(model, l, pick) {
+  if (editing === l.id) return lessonEditor(model, l);
+  const box = pick ? el('input', {type: 'checkbox', 'aria-label': l.label, checked: l.off ? null : ''}) : null;
+  if (box) box.addEventListener('change', () => control('lesson_off', {model, id: l.id, off: !box.checked}));
+  // The whole lesson, clamped to three lines (all of it in the editor), its
+  // evidence a muted line under it; the checkbox and Edit at the sides.
+  return el('li', {class: `lesson-row${l.off ? ' off' : ''}`}, box,
+    el('div', {class: 'lesson-main'},
+      el('span', {class: 'lesson-text', title: l.text}, l.text),
+      sourcesView(l, `${evidence(l)}${l.edited ? ` · ${W.lesson_yours}` : ''}${l.off ? ` · ${W.lesson_is_off}` : ''}`)),
+    pick ? el('button', {type: 'button', class: 'outline-small lesson-edit-link', onclick: () => startEditing(l)}, W.lesson_edit) : null);
+}
+
+// ---- The Deep Dream panel: what it trains, before it starts ----
+let deepPanel = null;         // model id whose Deep Dream panel is open
+let deepPick = false;         // the panel shows checkboxes and wording
+let countdown = null;         // {model, start, timer, lessons}: starting on its own
+let panelShown = null;        // model id whose panel the last render drew
+const COUNTDOWN_MS = 3000;
+function stopCountdown() { if (countdown) { clearTimeout(countdown.timer); countdown = null; } }
+function openDeep(id) {
+  deepPanel = id; deepPick = false; editing = null; focusPanel = true; stopCountdown();
+  if (last?.status?.settings?.deep_auto_start) {
+    countdown = {model: id, start: Date.now(), lessons: last?.models?.[id]?.deep_lessons?.on, timer: setTimeout(() => {
+      const model = countdown?.model;
+      countdown = null;
+      // Only what the viewer is looking at: the panel still drawn (no Quick
+      // Dream, pause or other Dream took the button meanwhile).
+      if (model && deepPanel === model && panelShown === model) startDeep(model);
+    }, COUNTDOWN_MS)};
+  }
+  render();
+}
+// A countdown runs only while its panel is drawn and shows what it started
+// with: a Dream starting, a pause, or the lessons changing stops it.
+function keepCountdown(id, ml, mode) {
+  if (countdown?.model !== id) return;
+  if (mode !== 'dream' || deepPanel !== id || ml?.deep_lessons?.on !== countdown.lessons) stopCountdown();
+}
+let focusPanel = false;       // move focus into the dialog once, when it opens
+// Focus goes back to the Dream button that opened the dialog.
+const backToDream = () => setTimeout(() => document.querySelector('button.dream')?.focus(), 0);
+function closeDeep() { stopCountdown(); deepPanel = null; editing = null; render(); backToDream(); }
+// A started Deep Dream says what it does (or why it cannot) like a press did.
+function startDeep(id) { stopCountdown(); deepPanel = null; editing = null; backToDream(); control('dream', {model: id, kind: 'deep'}); }
+async function setAutoStart(on) {
+  const r = await fetch('/api/settings', {method: 'PATCH', headers: {'content-type': 'application/json'}, body: JSON.stringify({deep_auto_start: on})});
+  if (!r.ok) say(fill(W.control_failed, {error: (await r.json().catch(() => ({}))).error || failed(r)}), true);
+  refresh();
+}
+function deepPanelView(id, ml) {
+  const d = ml?.deep_lessons || {lessons: [], on: 0, unread: 0};
+  const halt = () => { if (countdown) { stopCountdown(); render(); } };
+  const auto = el('input', {type: 'checkbox', checked: last?.status?.settings?.deep_auto_start ? '' : null});
+  auto.addEventListener('change', () => setAutoStart(auto.checked));
+  const counting = countdown?.model === id;
+  const start = el('button', {type: 'button', class: 'deep-start', onclick: e => { e.stopPropagation(); startDeep(id); }},
+    counting ? el('span', {class: 'deep-progress', 'aria-hidden': 'true',
+      style: `animation-duration:${COUNTDOWN_MS}ms;animation-delay:-${Math.min(Date.now() - countdown.start, COUNTDOWN_MS)}ms`}) : null,
+    el('span', {class: 'deep-start-label'}, d.on ? fill(W.deep_start, {lessons: plural(d.on, 'lessons')}) : W.deep_start_none));
+  const dialog = el('div', {class: 'deep-panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': W.dream_kinds.deep.title,
+    tabindex: '-1', onclick: e => { e.stopPropagation(); halt(); }},
+    el('div', {class: 'deep-head'},
+      el('h3', {}, W.dream_kinds.deep.title, el('span', {class: 'kind-time'}, ` · ${W.dream_kinds.deep.time}`)),
+      el('button', {type: 'button', class: 'notice-close', 'aria-label': W.close, onclick: e => { e.stopPropagation(); closeDeep(); }}, '×')),
+    el('p', {class: 'muted deep-about'}, counting ? W.deep_starting : W.deep_about),
+    d.unread ? el('p', {class: 'deep-unread'}, fill(W.deep_unread, {conversations: plural(d.unread, 'conversations')}), ' · ',
+      el('button', {type: 'button', class: 'text-action', onclick: e => { e.stopPropagation(); stopCountdown(); control('read', {model: id}); }}, W.deep_read_first),
+      el('span', {class: 'muted'}, ` ${W.deep_or_without}`)) : null,
+    d.lessons.length
+      ? el('ul', {class: `deep-lessons${deepPick ? ' picking' : ''}`}, d.lessons.map(l => deepLessonItem(id, l, deepPick)))
+      : el('p', {class: 'empty'}, W.deep_none),
+    start,
+    el('div', {class: 'deep-foot'},
+      el('button', {type: 'button', class: 'deep-edit', onclick: e => { e.stopPropagation(); stopCountdown(); deepPick = !deepPick; editing = null; render(); }},
+        deepPick ? W.deep_pick_done : fill(W.deep_pick, {off: d.lessons.length - d.on ? fill(W.deep_off_count, {n: d.lessons.length - d.on}) : ''})),
+      el('label', {class: 'deep-auto'}, auto, ` ${W.deep_auto_start}`)));
+  if (focusPanel) { focusPanel = false; setTimeout(() => dialog.focus(), 0); }
+  // A wide dialog over the page; a click on the backdrop closes it.
+  return el('div', {class: 'deep-backdrop', onclick: e => { if (e.target === e.currentTarget) closeDeep(); }}, dialog);
 }
 function quickReport(entry, {card = false, done = null, lessons = [], model = null} = {}) {
   const added = entry.changes?.added || [];
@@ -395,7 +568,9 @@ function nowLine(id, ml) {
   const waitingList = el('details', {class: 'waiting'},
     el('summary', {}, `${W.waiting_title} (${waiting.total})`),
     el('p', {class: 'muted'}, W.waiting_about),
-    waiting.lessons.length ? preferenceList(waiting.lessons) : el('p', {class: 'empty'}, W.waiting_empty));
+    (ml?.deep_lessons?.lessons || []).length
+      ? el('ul', {class: 'lesson-list deep-lessons picking'}, ml.deep_lessons.lessons.map(l => deepLessonItem(id, l, true)))
+      : waiting.lessons.length ? preferenceList(waiting.lessons) : el('p', {class: 'empty'}, W.waiting_empty));
   waitingList.open = waitingOpen;
   waitingList.addEventListener('toggle', () => { waitingOpen = waitingList.open; });
   return el('div', {class: 'learned'}, line,
@@ -635,9 +810,13 @@ function modelView(id, ml, inv, paused = false) {
   const dream = el('span', {class: 'dream-wrap'}, dreamButton,
     mode === 'dream' && dreamMenu === id ? el('div', {class: 'dream-menu', role: 'menu'},
       ['quick', 'deep'].map(kind => el('button', {type: 'button', role: 'menuitem', class: `dream-kind ${kind}`,
-        onclick: () => { dreamMenu = null; control('dream', {model: id, kind}); }},
+        onclick: e => { e.stopPropagation(); dreamMenu = null; kind === 'deep' ? openDeep(id) : control('dream', {model: id, kind}); }},
         el('span', {class: 'kind-title'}, W.dream_kinds[kind].title, el('span', {class: 'kind-time'}, ` · ${W.dream_kinds[kind].time}`)),
-        el('span', {class: 'kind-about'}, W.dream_kinds[kind].about)))) : null);
+        el('span', {class: 'kind-about'}, W.dream_kinds[kind].about)))) : null,
+    mode === 'dream' && deepPanel === id ? deepPanelView(id, ml) : null);
+  keepCountdown(id, ml, mode);
+  if (panelShown === id && !(mode === 'dream' && deepPanel === id)) panelShown = null;
+  if (mode === 'dream' && deepPanel === id) panelShown = id;
   const running = ml?.current ? 'deep' : ml?.quick_running ? 'quick' : null;
   if (!running && atDashboard.has(id)) { atDashboard.delete(id); rememberDashboard(); }
   const away = Boolean(running) && atDashboard.has(id);
@@ -863,6 +1042,9 @@ function pausedView(models) {
 }
 function render() {
   if (!last) return;
+  // A poll must not redraw over a lesson being reworded (the box would lose
+  // focus and the caret): the page catches up once the editor closes.
+  if (editing && document.activeElement?.classList.contains('lesson-edit')) return;
   const {inventory, status} = last;
   // Paused is the service's own state and is known at once; the Dream's
   // record catches up a moment later. Show a running Dream as waiting on it.

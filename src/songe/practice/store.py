@@ -73,11 +73,11 @@ def clusters(signals, have=None):
     return out
 
 
-def lesson_signals(store):
-    """The signals Deep Dream practises: those of LESSON_TYPES with the
-    evidence a note needs, and no others (quick.admitted, one bar for both).
-    A lesson that does not fit the prompt (one kind of task) is practised
-    all the same."""
+def lesson_pool(store):
+    """The signals Deep Dream may practise, as read: those of LESSON_TYPES
+    with the evidence a note needs, and no others (quick.admitted, one bar
+    for both). A lesson that does not fit the prompt (one kind of task) is
+    practised all the same."""
     from ..quick import admitted, evidenced
     from ..reading.store import signals
 
@@ -86,6 +86,15 @@ def lesson_signals(store):
         s for s in signals(store, types=LESSON_TYPES)
         if s.get("lesson") and s.get("exchanges") and s["id"] in allowed
     ]
+
+
+def lesson_signals(store, *, with_off=False):
+    """The signals Deep Dream practises (lesson_pool) with the user's choices
+    (lessons.grouped): a lesson's wording is the user's when they edited it,
+    and a lesson the user turned off is left out (with_off: kept)."""
+    from .. import lessons
+
+    return [s for group, off in lessons.grouped(store, lesson_pool(store)) if with_off or not off for s in group]
 
 
 def cluster_of(store):
@@ -333,9 +342,12 @@ async def scene_row(store, reader, signal, v, request, items, lessons, workdir, 
 async def write(store, reader, per_signal, *, limit=None):
     """Write missing scenes until done or the user returns. Returns how many
     scenes were written (kept or not)."""
+    from .. import lessons
     from ..reading.extract import workdir_of
     from ..reading.store import signals
 
+    # Scenes of a lesson the user reworded during a Deep Dream go now.
+    await asyncio.to_thread(lessons.flush_rewrites, store)
     todo = await asyncio.to_thread(wanted, store, per_signal)
     lessons = [(s["session"], s["lesson"]) for s in await asyncio.to_thread(signals, store) if s.get("lesson")]
     done = 0

@@ -2057,6 +2057,30 @@ class ModelScheduler(Scheduler):
         )
         return waiting, ""
 
+    async def read_lessons_now(self, model=None):
+        """Read the waiting conversations now, nothing more (the Deep Dream
+        panel's "Read them first"): no practice is written, so the user can
+        still turn lessons off or reword them before the Dream writes it.
+        Returns how many it starts on, and why not when it cannot."""
+        from .models import registry
+        from .reading import store as reading
+
+        waiting = 0
+        for row in registry.entries(self.installation_store):
+            if row["enabled"] and (model is None or row["id"] == model):
+                learner = self.installation_store.scoped(row["id"])
+                waiting += len(await asyncio.to_thread(reading.pending, learner))
+        if not waiting:
+            return 0, ""
+        running = getattr(self, "dream_task", None)
+        if getattr(self, "reading_task", None) or (running and not running.done()):
+            return waiting, ""  # Already reading.
+        sample = await asyncio.to_thread(self.platform.memory)
+        if sample.pressure != "normal":
+            return 0, "memory pressure is high"
+        self.dream_task = asyncio.create_task(self.read_sessions(force=True, only=model))
+        return waiting, ""
+
     async def cancel(self, model):
         """Throw away this model's Dream under way: stop its training child,
         discard its night (running, interrupted or waiting to swap). Its
@@ -3073,6 +3097,28 @@ class ModelScheduler(Scheduler):
         self.answered_running = True
         return [{"identifier": i, "type": "llm"} for i in loaded or []]
 
+    def deep_underway(self, requested=None):
+        """A Deep Dream pressed, running or paused partway (its night not done):
+        no Quick Dream and no idle reading beside it."""
+        from .models import registry
+
+        if self.process:
+            return True
+        if requested is None:
+            requested = self.installation_store.get("requested_sleep", False)
+        if requested:
+            return True
+        for row in registry.entries(self.installation_store):
+            # Only a model a Dream can resume (as candidates() picks them): a
+            # stale night of a model turned off or unsupported must not hold
+            # reading and Quick Dreams for every model for good.
+            if not row.get("enabled") or row.get("support") == "unsupported":
+                continue
+            scoped = self.installation_store.scoped(row["id"])
+            if any(n.get("status") in {"running", "ready", "interrupted"} for n in scoped.nights()):
+                return True
+        return False
+
     async def read_sessions(
         self, *, force=False, only=None, practice=False, seconds=None, quick=False
     ):
@@ -3570,13 +3616,25 @@ class ModelScheduler(Scheduler):
             if not held.get("available") or free < held["available"] * 1.3 + 1e9:
                 self.reason = "Waiting for free memory"
                 return
+        quiet = time.monotonic() - self.last_traffic
+        underway = self.deep_underway(requested)
+        if (
+            not requested
+            and not underway
+            and quiet >= self.installation_config.idle_read_seconds
+            and quiet < max(threshold, self.installation_config.quick_quiet_seconds)
+        ):
+            # A short pause: read alone (newest first, stopping the moment a
+            # request arrives, never loading a model), so lessons are there to
+            # see and pick before any Dream (the Deep Dream panel).
+            await self.read_sessions()
         if time.monotonic() - self.last_traffic < threshold and not requested:
             self.reason = "Waiting for an idle gap"
             return
         await self.tidy_recordings()
         await self.review_replies()
         quiet = time.monotonic() - self.last_traffic
-        # Reading happens only inside a Dream. After the Quick quiet time, an
+        # Short pauses read alone (above). After the Quick quiet time, an
         # automatic Quick Dream: the newest unread conversations for at most
         # quick_read_seconds, then the prompt lessons (a backlog is worked
         # through by successive Quick Dreams and by Deep Dream). After the Deep
@@ -3590,7 +3648,12 @@ class ModelScheduler(Scheduler):
             # Inkling on Modal: 7 of 12 conversations skipped, no practice,
             # straight to measuring).
             await self.read_sessions(practice=True, only=asked if requested else None)
-        elif quiet >= self.installation_config.quick_quiet_seconds:
+        elif quiet >= self.installation_config.quick_quiet_seconds and not underway:
+            # Not while a Deep Dream is under way (it publishes the prompt
+            # lessons itself before practice): live, a Quick Dream published
+            # two lessons in the middle of a pressed Deep Dream. Conversations
+            # keep being recorded; a later Quick Dream reads them. Reading
+            # goes on down the queue: what short pauses read is not read again.
             await self.read_sessions(
                 quick=True, seconds=self.installation_config.quick_read_seconds
             )
