@@ -511,7 +511,7 @@ contexts or performing model inference.
 
 `GET /api/state`, `GET /api/nights`, `GET /api/nights/{id}`, `GET /api/scoreboard`, `GET /api/settings`, `GET /api/cycles`, `GET /api/cycles/{id}` (draft, see Learning cycle), `POST /api/control` `{action: pause|resume|sleep_now|dream|undo|forget|model, ...}` (JSON + Origin check as today), `PATCH /api/settings` for the few user-facing settings (model, schedule default, upstream, `cloud`). The CLI and TUI use the same endpoints when the service runs, and the store directly when it does not.
 
-Learn with a cloud model (`songe/cloud/`, optional, off by default): `settings.cloud` summarises it (enabled, provider, model, budget, the key as `{set, tail, source}` only, tonight's calls and cost). `PATCH /api/settings {cloud: {enabled, provider, base_url, model, budget_usd, api_key, accept_disclaimer}}`: `api_key` is write-only (it goes to the OS keychain, or a 0600 file without one); `enabled: true` needs the current disclaimer accepted and runs the probe first, and stays off with a 400 and the probe's plain result if it fails. `GET /api/cloud`: summary, disclaimer text and version, suggested models, the latest night's calls. `POST /api/cloud/test`: probe the saved settings. Every call is a row in `cloud_calls` (purpose, model, redacted size and preview, tokens, cost, ok/error); a full cycle record lists its Dream's calls as `cloud_calls`. Only the Dream may call it; the proxy's upstream stays local.
+Learn with a cloud model (`songe/cloud/`, optional, off by default): `settings.cloud` summarises it (enabled, provider, model, budget, the key as `{set, tail, source}` only, tonight's calls and cost). `PATCH /api/settings {cloud: {enabled, provider, base_url, model, budget_usd, api_key, accept_disclaimer}}`: `api_key` is write-only (it goes to the OS keychain, or a 0600 file without one); `enabled: true` needs the current disclaimer accepted and runs the probe first, and stays off with a 400 and the probe's plain result if it fails. `GET /api/cloud`: summary, disclaimer text and version, suggested models, the latest night's calls. `POST /api/cloud/test`: probe the saved settings. Every call is a row in `cloud_calls` (purpose, model, redacted size and preview, tokens, cost, ok/error); a full cycle record lists its Dream's calls as `cloud_calls`. Only the Dream may call it; the proxy's upstream stays local. Uses (purpose): `test` (the probe), `judge` (the yes/no question in the check, sleep/judged.py) and `sfd`: with it on, each kept agent practice scene is sent as plain turns (the scene's system prompt, its made-up lead-up, its tools listed as text, the lesson as "The user expects this in all their work") for the agent's next action at the step the lesson is about (`practice/sfd.py`). The local model rewrites that answer in its own words; on vLLM it first scores the answer token by token and writes on from where it is confident (the hand-off). The rewrite is appended to the scene's `teacher_note` ("A reference response for this situation, written by a stronger model: …"), so training's teacher sees it, unless the rewrite is not the step the lesson is about (it looks around instead): then the plain note stays and `dropped: "not at the step"` is recorded; `row["sfd"] = {version: handoff | rewrite, kept_share (handoff), text, dropped?}`. Any failure leaves the plain note; once the cloud is unavailable (budget, key) the rest of that practice asks no more. The practice summary counts `sfd` (references added) and `sfd_by` {version or why dropped: n} of the kept scenes. The nightly budget always binds: a cost the provider does not report is counted at the provider's own prices, else the model's list price (`cloud/catalog.LIST_PRICES`, cost_source `list`), else a cautious estimate ($10/M tokens sent, $50/M back, cost_source `estimate`); `tonight.estimated` and `settings.cloud.cost_basis` say so, and the dashboard marks such costs "≈ … (estimated)". The disclaimer (version 2) names both uses.
 
 `POST /api/control` accepts `{action:"model", model:<upstream id>, level:"off"|"new"|"all"}`
 (legacy `enabled:<bool>` maps true → `new`, false → `off`)
@@ -640,6 +640,23 @@ status lines.
   which is never trained on.
 - **Real tasks never enter training.** Only practice scenes and rehearsal are
   trained on.
+- **A practice scene (an agent's) is trained at one step: the one its lesson
+  is about.** The scene writer names it (the last of its right steps); the
+  teacher (the model with the note, "The user expects this in all their
+  work:" and the lesson, the user's own wording when they edited it) walks
+  the scene to it (`practice/walk.py`: its other calls are done in the scene,
+  file results computed, shell output written by the model, nothing run;
+  `reached`), and the scene is kept only when, at that step, both the student
+  and the teacher take it and the teacher's version follows the lesson where
+  the student's does not (`changes`, the teacher's answer taken from its
+  walk). The walk's earlier steps are the sample's context, never trained
+  (`pool.practice_steps`, id `<scene>#s<n>` for a walked scene;
+  `practice_revisions` counts the same ids; a row keeps only that context,
+  `step_context`, and the count of steps before it, `later`): trained on every step of the
+  walk, the student learned the teacher's looking around (frontier-arms,
+  Qwen3.8-27B: loops on the eval 1 -> 8, tool calls per task 20 -> 29, the
+  rule not learned); trained on the last step only, the rule transferred
+  (commit messages 0 -> 9 of 12, no loops).
 
 **Where it is served**
 
@@ -713,7 +730,7 @@ status lines.
 // Practice: one line per scene, so surfaces can list them plainly.
 {
   "written": 137, "kept": 112, "dropped": 25,
-  "dropped_by": {"<check code>": 25},   // built | decision | parses | not_copy | matters | changes
+  "dropped_by": {"<check code>": 25},   // built | decision | parses | not_copy | reached | matters | changes
   "recent": [PracticeLine]        // newest 5; all in the full record
 }
 // PracticeLine

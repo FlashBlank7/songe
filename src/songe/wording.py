@@ -931,7 +931,7 @@ def flow_line(stage, text):
 
 # Learn with a cloud model (songe.cloud). Raise the version when the
 # substance changes: everyone who turned it on accepts the new text again.
-CLOUD_DISCLAIMER_VERSION = 1
+CLOUD_DISCLAIMER_VERSION = 2  # 2: practice scenes are sent too (practice/sfd)
 CLOUD_DISCLAIMER_TITLE = "Learn with a cloud model"
 
 
@@ -948,8 +948,11 @@ def cloud_disclaimer(terms_url=""):
         " cloud model.",
         "During a Dream, Songe sends the moments it learns from to the provider you"
         " choose: the conversation up to that moment, your feedback, and your agent's"
-        " answers. The cloud model explains what went wrong and checks whether the new"
-        " version does better.",
+        " answers. The cloud model answers the check's yes/no question: does the new"
+        " version do what you asked?",
+        "It also sends practice scenes: made-up situations built from your agent's"
+        " system prompt, its tools and the lesson, to get a reference answer that your"
+        " own model rewrites in its own words and learns from. Nothing else changes.",
         "Before anything is sent, keys, tokens and passwords are removed and your home"
         " folder is shown as ~. Code and file contents in those moments are sent.",
         "Spending stops at a nightly budget you set. Every call is listed in the"
@@ -984,6 +987,8 @@ def cloud_line(cloud):
         return None
     tonight = cloud.get("tonight") or {}
     spent = money(tonight.get("usd", 0.0)) if tonight.get("cost_known", True) else "cost unknown"
+    if tonight.get("estimated") and tonight.get("cost_known", True):
+        spent = "≈ " + spent
     return (
         f"Cloud learning on · {cloud.get('model')} via {cloud.get('provider_label')}"
         f" · {spent} of {money(cloud.get('budget_usd'))} tonight"
