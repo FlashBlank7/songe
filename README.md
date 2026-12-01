@@ -2,7 +2,7 @@
   <a href="https://souslabs.ai"><img src="https://souslabs.ai/assets/songe-banner-v1.gif" alt="Songe: a bed on the moon, and the command pip install songe"></a>
 </p>
 
-<h3 align="center">A training engine for your local model, using your idle compute.</h3>
+<h3 align="center">A training engine for your local model, on your own GPU while you are away.</h3>
 
 <p align="center">
   <a href="#-install">Install</a> •
