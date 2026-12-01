@@ -251,9 +251,42 @@ or by auto-dream:
   dropped and written again from it); the short label derives from the full
   text without cutting specifics. `{"action": "read", "model"}` reads the
   waiting conversations now (the Deep Dream panel's "Read them first").
+- Import Previous Lessons (`inherit.py`): lessons are text, so a model the
+  user switches to can take those of their other models; never on its own.
+  `deep_lessons.importable` is `{lessons, models: [{model, name, lessons:
+  [panel lesson]}]}`, or null when no other model has a lesson this one
+  lacks: every lesson of another model (practised or already trained into
+  it), newest model first; not a preference the user removed (there or
+  here), nor one this model already has (the same signal, or worded alike);
+  one found on several models comes once, from the newest; one turned off
+  there is listed off. `{"action": "import_lessons", "model"}` copies them
+  all: signals (payload `inherited_from`: the source model), wording and off
+  choices, same-wish links, practice scenes (kept and dropped) and their
+  held-out choices; never versions. Imported lessons are this model's own
+  from then on; the panel lists them under `From <model>` with their
+  checkboxes shown (`lesson_off` unticks one).
+  `{"action": "dismiss_import", "model"}` (Not now) hides the offer until it
+  holds a lesson it did not hold then (per learner key `import_dismissed`).
+  `songe forget` keeps imported lessons, stripped of what quoted a
+  conversation (`inherit.KEPT_FIELDS`, marked `forgotten`) and turned off;
+  their scenes go. The panel lists them (`forgotten`), on or off, never
+  counted in `on`: without their conversations they cannot be practised.
+  Already does this (`inherit.check_imported`, before practice is written,
+  in idle time or a pressed Deep Dream): each imported lesson that is on
+  and has scenes from its model has up to 10 of them asked again of this
+  model, without and with the note (`practice.checks.changes`). A scene
+  says "already" when the answer is the same or the judge never prefers
+  the one with the note and finds this one follows; "needed" when the note
+  helps; else "unknown". At least 70% of its scenes "already", and at
+  least two (`ALREADY_SHARE`, `MIN_ALREADY`): the lesson is not
+  practised or trained while it has only imported signals (a correction of
+  this model's own brings it back); otherwise it is trained. Verdicts per
+  learner key `imported_checks`; the panel marks the lesson `already` and
+  leaves it out of `on`.
 - The cycle section carries `lessons` ([{id, text, count, added_at, edited}]),
   `deep_lessons` ({lessons: [{id, text, label, corrections, conversations,
-  off, edited, scenes, sources}], on, unread}: what a Deep Dream would practise
+  off, edited, scenes, sources, from, forgotten, already}], on, unread, importable}: `from` the
+  model an imported lesson came from, else null; what a Deep Dream would practise
   and train, off ones included and marked; `unread` conversations not read
   yet; `sources` where a lesson comes from, newest first, at most 6:
   [{conversation, at, said, kind}]: the conversation named by its earliest
@@ -267,7 +300,8 @@ or by auto-dream:
   lessons}) is the same list without the off ones), `quick`
   (the last Quick Dream: {at, added, lessons, version, consolidated}) and
   `waiting` ({total, lessons: [{text, count}]}: lessons not in the prompt and
-  not trained yet, for a Deep Dream). `forget` clears the lessons.
+  not trained yet, for a Deep Dream). `forget` clears the lessons (imported
+  ones stay, turned off: see Import Previous Lessons).
 - The learning page (states):
   - a Deep Dream running: the learning view (banner, stages, Pause, Cancel);
   - the newest Dream is a Deep Dream not seen yet: its report (outcome, what
